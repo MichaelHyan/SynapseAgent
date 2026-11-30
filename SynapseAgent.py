@@ -279,13 +279,23 @@ _worker_busy = threading.Event()
 _POLL = 0.05
 
 # 网络独立缓冲区：模型输出镜像给网络端（与 CLI 各自独立）
+#   元素为 (ts, text)：每条输出都归属于产出它的那一次对话
 _net_buffer = deque(maxlen=2000)
 _net_lock = threading.Lock()
 
-# 网络镜像会话开关（由 _net_lock 保护）：
-#   收到网络 ask -> 打开，此后模型输出才写入 _net_buffer；
-#   CLI 提交非空输入 -> 关闭，停止向网络缓存写入。
-_net_session = {'active': False}
+# ===== 时间戳（世代）机制 =====
+#   一次对话（一条网络 ask 或一次 CLI 提交）对应一个唯一 ts。
+#   worker 取到新任务时把 _current_ts 切到新 ts，旧世代随之封口；
+#   _current_ts 不清空，始终保留「最后一次活跃的 ts」。
+#   两个结束信号：
+#     ① _ts_registry[ts]['done'] == True —— 状态机回到待机（worker 轮末封口）
+#     ② _current_ts != ts               —— 时间戳已切换（兜底）
+_ts_seq = 0
+_ts_lock = threading.RLock()
+_current_ts = None
+# ts -> {'content', 'source', 'started', 'done', 'created'}
+_ts_registry = {}
+_TS_MAX = 256
 
 def _busy():
     """是否还有未完成的工作（用于向网络端汇报 status）。"""
@@ -304,6 +314,107 @@ def _wait_status_0(timeout=None):
         time.sleep(_POLL)
     return True
 
+# ---------------- 时间戳工具 ----------------
+
+def _new_ts():
+    """生成单调递增的唯一时间戳：毫秒 + 自增序号。
+
+    不用纯 time.time() 浮点：NTP 回拨会让它倒退，排序就会乱。
+    """
+    global _ts_seq
+    with _ts_lock:
+        _ts_seq += 1
+        seq = _ts_seq
+    return "%d.%d" % (int(time.time() * 1000), seq)
+
+def _register_ts(content, source):
+    """登记一次对话，返回其 ts。超上限时优先淘汰已完成的旧世代。"""
+    ts = _new_ts()
+    with _ts_lock:
+        _ts_registry[ts] = {
+            'content': content,
+            'source': source,
+            'started': False,
+            'done': False,
+            'created': time.time(),
+        }
+        if len(_ts_registry) > _TS_MAX:
+            for key in [k for k, v in _ts_registry.items() if v['done']]:
+                if len(_ts_registry) <= _TS_MAX:
+                    break
+                _ts_registry.pop(key, None)
+            while len(_ts_registry) > _TS_MAX:
+                _ts_registry.pop(next(iter(_ts_registry)), None)
+    return ts
+
+def _mark_started(ts):
+    with _ts_lock:
+        entry = _ts_registry.get(ts)
+        if entry is not None:
+            entry['started'] = True
+
+def _mark_done(ts):
+    with _ts_lock:
+        entry = _ts_registry.get(ts)
+        if entry is not None:
+            entry['done'] = True
+
+def _purge_stale_buffer(new_ts):
+    """丢弃属于更早且已封口世代的残留输出，避免阻塞新世代。
+
+    串行执行保证缓冲区按世代先后排列，因此只需从队首连续清理。
+    未封口的世代不动（可能仍有客户端在取）。
+    """
+    dropped = 0
+    with _net_lock:
+        while _net_buffer:
+            head_ts = _net_buffer[0][0]
+            if head_ts == new_ts:
+                break
+            with _ts_lock:
+                entry = _ts_registry.get(head_ts)
+            if entry is not None and not entry['done']:
+                break
+            _net_buffer.popleft()
+            dropped += 1
+    if dropped:
+        print(f'{Color.YELLOW}[TS]{Color.RESET} 清理了 {dropped} 条陈旧残留输出')
+
+def _backend_snapshot():
+    """后端实时工况。仅供诊断，不参与「本轮是否结束」的判定。"""
+    return {
+        "cnm": int(getattr(cnm, 'status', 0)),
+        "worker": _worker_busy.is_set(),
+        "pending": _pending.qsize(),
+        "msg_stack": len(cnm.msg_stack),
+    }
+
+def _wait_idle_full(timeout=None, ignore_worker=False):
+    """等待「status 归 0 且 msg_stack 空 且 网络缓冲长度稳定」。
+
+    process_thread 是 0.1s 轮询，status 归 0 时 msg_stack 里可能仍残留
+    尚未分发的片段。若不一起等，这些残片会被打成下一个世代的时间戳，
+    导致上一世的输出串到下一世。
+    """
+    start = time.time()
+    last_len = -1
+    stable = 0
+    while True:
+        if timeout is not None and (time.time() - start) > timeout:
+            return False
+        idle = (cnm.status == 0
+                and cnm.msg_stack == []
+                and (ignore_worker or not _worker_busy.is_set()))
+        current = len(_net_buffer)
+        if idle and current == last_len:
+            stable += 1
+            if stable >= 2:
+                return True
+        else:
+            stable = 0
+        last_len = current
+        time.sleep(_POLL)
+
 def _print_net_input(content):
     """把来自网络端的输入像正常输入一样显示在 CLI。"""
     sys.stdout.write('\r' + ' ' * 30 + '\r')
@@ -313,23 +424,37 @@ def _print_net_input(content):
     sys.stdout.flush()
 
 def _queue_worker():
-    """单消费者：串行处理队列中的消息，同一时刻只跑一条，且等 status 归 0 再继续。"""
+    """单消费者：串行处理队列中的消息，同一时刻只跑一条。
+
+    每个任务携带自己的 ts：取到即切到新世代（旧世代被时间戳切换所封口），
+    本轮跑完后显式把该 ts 标记为 done —— 这是「状态机回到待机」的即时结束信号。
+    """
+    global _current_ts
     while True:
-        content, source = _pending.get()
+        content, source, ts = _pending.get()
         _worker_busy.set()
         try:
-            # 1) 等上一轮彻底跑完
-            _wait_status_0()
-            # 2) 网络来源任务：先在 CLI 显示输入记录
+            # 1) 等上一轮彻底跑完（含 msg_stack 残片）
+            _wait_idle_full(ignore_worker=True)
+            # 2) 世代切换：本条任务成为当前世代
+            _mark_started(ts)
+            _current_ts = ts
+            # 2.1) 清掉属于「更早已封口世代」的残留输出。
+            #      这些输出已无人认领，留在队首会永久阻塞新世代取内容。
+            _purge_stale_buffer(ts)
+            # 3) 网络来源任务：先在 CLI 显示输入记录
             if source == 'net':
                 _print_net_input(content)
-            # 3) 投递这一条（同步阻塞直到本轮结束）
+            # 4) 投递这一条（同步阻塞直到本轮结束）
             cnm.CNMD(content)
-            # 4) 等这一轮真正结束
-            _wait_status_0()
+            # 5) 等这一轮真正结束
+            _wait_idle_full(ignore_worker=True)
         except Exception as exc:
             print(f'{Color.RED}worker error{Color.RESET}:{exc}')
         finally:
+            # 6) 封口：状态机已回到待机，本世代到此为止
+            _mark_done(ts)
+            _current_ts = ts
             _worker_busy.clear()
             _pending.task_done()
 
@@ -402,47 +527,116 @@ def ask(content: str):
         cnm.mslock = False
         return {
             "status": cnm.status,
-            "response": "paused"
+            "response": "paused",
+            "ts": None
         }
-    # 收到网络信息：激活网络镜像，此后模型输出才写入网络缓存
-    with _net_lock:
-        _net_session['active'] = True
+    # 登记本次对话，拿到唯一时间戳（source='net' 才会镜像到 _net_buffer）
+    ts = _register_ts(content, 'net')
     # 投递到统一队列，由唯一 worker 串行执行
-    _pending.put((content, 'net'))
+    _pending.put((content, 'net', ts))
     return {
         "status": 1,
-        "response": ""
+        "response": "",
+        "ts": ts
     }
 
 @method()
 def answer(type='rp'):
     if type == 'rp':
         with _net_lock:
-            resp = _net_buffer.popleft() if _net_buffer else None
-        if resp is not None:
-            with _net_lock:
-                status = 1 if (len(_net_buffer) > 0 or _busy()) else 0
+            item = _net_buffer.popleft() if _net_buffer else None
+        if item is not None:
+            ts, resp = item
             return {
-                "status": status,
-                "response": resp
+                "status": 1 if (len(_net_buffer) > 0 or _busy()) else 0,
+                "response": resp,
+                "ts": ts
             }
         else:
             return {
                 "status": 1 if _busy() else 0,
-                "response": ""
+                "response": "",
+                "ts": None
             }
     elif type == 'rl':
         with _net_lock:
-            joined = '\n'.join(str(x) for x in _net_buffer)
+            items = list(_net_buffer)
+            _net_buffer.clear()
         return {
             "status": 1 if _busy() else 0,
-            "response": joined
+            "response": '\n'.join(str(x[1]) for x in items),
+            "ts": [x[0] for x in items]
         }
     else:
         return {
             "status": 0,
-            "response": "Unknown type"
+            "response": "Unknown type",
+            "ts": None
         }
+
+@method()
+def answer_by_ts(ts: str):
+    """按时间戳取该世代的下一条输出，并回报该世代的状态。
+
+    state 取值：
+      queued  —— 还没轮到，仍排在队列里
+      running —— 正在生成
+      done    —— 本轮已跑完（状态机回到待机）
+      expired —— registry 中已无该 ts（被淘汰或进程重启）
+
+    current 是「时间戳切换」兜底信号：current != ts 说明已被新生代取代。
+    backend 是后端实时工况，仅供诊断。
+    """
+    with _ts_lock:
+        entry = _ts_registry.get(ts)
+    if entry is None:
+        return {
+            "status": 0,
+            "response": "",
+            "ts": ts,
+            "current": _current_ts,
+            "state": "expired",
+            "backend": _backend_snapshot(),
+        }
+
+    chunk = ""
+    with _net_lock:
+        # 串行执行 => 命中的条目必定在队首，O(1) 比较即可
+        if _net_buffer and _net_buffer[0][0] == ts:
+            chunk = _net_buffer.popleft()[1]
+
+    if entry['done']:
+        state = "done"
+    elif entry['started']:
+        state = "running"
+    else:
+        state = "queued"
+
+    return {
+        "status": 0 if entry['done'] else 1,
+        "response": chunk,
+        "ts": ts,
+        "current": _current_ts,
+        "state": state,
+        "backend": _backend_snapshot(),
+    }
+
+@method()
+def query_ts(ts: str):
+    """只读回查：该时间戳对应的那条输入原文（不消费、不影响缓冲）。"""
+    with _ts_lock:
+        entry = _ts_registry.get(ts)
+    if entry is None:
+        return {"ts": ts, "found": False}
+    return {
+        "ts": ts,
+        "found": True,
+        "content": entry['content'],
+        "source": entry['source'],
+        "started": entry['started'],
+        "done": entry['done'],
+        "created": entry['created'],
+    }
 
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
     """关闭 SO_REUSEADDR，确保端口被占用时 bind 会真正失败。"""
@@ -518,10 +712,8 @@ def input_thread():
             continue
         stripped = text.strip()
         normalized = ''.join(text.split())   # 剔除所有空格和换行，用于 #exit / #pause 匹配
-        if stripped != '':
-            # CLI 有输入：关闭网络镜像，停止往网络缓存写入模型输出
-            with _net_lock:
-                _net_session['active'] = False
+        # CLI 提交属于 CLI 世代：worker 切换世代时自然不镜像到网络端，
+        # 因此这里不再需要关闭任何会话开关。
         if normalized == '#exit':
             print(_sep())
             os._exit(0)
@@ -532,7 +724,7 @@ def input_thread():
             continue
         else:
             print(_sep())
-            _pending.put((text, 'cli'))
+            _pending.put((text, 'cli', _register_ts(text, 'cli')))
 
 def process_thread():
     """唯一消费者：把 cnm.msg_stack 分发给 CLI（打印）与网络缓冲（镜像）。"""
@@ -541,10 +733,14 @@ def process_thread():
             sys.stdout.write('\r' + ' ' * 20 + '\r')
             sys.stdout.flush()
             first_element = cnm.msg_stack.pop(0)
-            # 仅当网络会话已激活（收到过网络信息）才镜像到网络缓存
+            # 仅当当前世代来自网络（source='net'）才镜像到网络缓存；
+            # 每条输出都带上所属世代的时间戳。CLI 世代永不进入网络端。
             with _net_lock:
-                if _net_session['active']:
-                    _net_buffer.append(first_element)
+                cur_ts = _current_ts
+                if cur_ts is not None:
+                    entry = _ts_registry.get(cur_ts)
+                    if entry is not None and entry['source'] == 'net':
+                        _net_buffer.append((cur_ts, first_element))
             if cnm.msg_stack:
                 pass
             else:

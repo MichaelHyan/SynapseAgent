@@ -8,3 +8,4 @@ test.py
 /config/config.json
 /config/config1.json
 clear_pycache.py
+addon/config.json

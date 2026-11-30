@@ -16,7 +16,6 @@ _subagent_jobs = []
 _subagent_seq = 0
 _SUBAGENT_KEEP = 100
 
-
 def pop_subagent_reports():
     with _subagent_lock:
         out = list(_subagent_reports)
