@@ -90,7 +90,7 @@ pip install -r requirements.txt
     "lang": "zh_cn",
     "break": true,
     "cmd_check": false,
-    "allow_overwrite": false
+    "allow_overwrite": true
 }
 ```
 
@@ -103,7 +103,7 @@ pip install -r requirements.txt
 | `lang` | 工具提示语言，支持 `zh_cn`、`en_us` 等 |
 | `break` | 重复执行相同命令时是否中断任务（`true` 中断/`false` 拒绝但继续） |
 | `cmd_check` | 系统命令是否需要用户确认（`true` 需要/`false` 不需要） |
-| `allow_overwrite` | 是否允许通过 `#bot prompt PROMPTOVERWRITE<全文>` 全文覆写系统提示词（`true` 允许/`false` 禁止，**默认 `false`**） |
+| `allow_overwrite` | 是否允许通过 `#bot prompt PROMPTOVERWRITE<全文>` 全文覆写系统提示词（`true` 允许/`false` 禁止 |
 
 > 如需调整模型参数（如 `temperature`），可修改 `config_model.json`（仅对支持该参数的模型生效）。
 
