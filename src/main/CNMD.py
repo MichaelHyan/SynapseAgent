@@ -64,6 +64,8 @@ class CNMD():
         self.tic = 1
         self.allow_reasoning = False
         self.allow_cmd = self.config['cmd_check']
+        # 提示词全文覆写开关（PROMPTOVERWRITE）：默认关闭，防止插件覆盖主程序人设
+        self.allow_overwrite = bool(self.config.get('allow_overwrite', False))
         self.cmd_check = []
         self.mslock = True
         self.enable_log = self.config['enable_log']
@@ -165,6 +167,12 @@ class CNMD():
                             self.nodelist = json.load(f)
                         with open(f'./logs/{temp}_tool.json','r',encoding='utf-8') as f:
                             self.toolcall = json.load(f)
+                        # 恢复对话视图：把当前分支指向整份历史，并对齐索引游标。
+                        # 缺这两步会导致下一轮只拼接旧 msg 列出的条目（历史残缺），
+                        # 且新消息会复用已占用的索引（多轮后错乱）。
+                        self.msg = list(range(len(self.messages)))
+                        self.tic = len(self.messages)
+                        self.mstemp = copy.deepcopy(self.msg)
                         self.msg_stack.append(lang.lang['cnmd.log.loadcomplete'])
                         self.msg_stack.append(self._gen_context())
                         return
@@ -277,6 +285,7 @@ class CNMD():
         self.stage_break = self.config['break']
         self.allow_cmd = self.config['cmd_check']
         self.enable_log = self.config['enable_log']
+        self.allow_overwrite = bool(self.config.get('allow_overwrite', False))
         self.cmd_check = []
         self.TIME_STAMP = round(time.time())
         self.prompt = prompt.load(self.prompt_init)
@@ -294,6 +303,11 @@ class CNMD():
         self.msg_stack.append(lang.lang['cnmd.bot.reset'])
 
     def set_prompt(self,p:str):
+        # 全文覆写（PROMPTOVERWRITE<全文>）需要显式开启 allow_overwrite。
+        # 只拦全文覆写，预设名切换（#bot prompt agent_base）不受影响。
+        if p.strip().startswith('PROMPTOVERWRITE') and not self.allow_overwrite:
+            self.msg_stack.append(lang.lang['cnmd.bot.overwritedeny'])
+            return
         self.prompt_init = p
         self.prompt = prompt.load(self.prompt_init)
         self.cmd_check = []

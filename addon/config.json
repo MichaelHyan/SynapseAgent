@@ -1,4 +1,4 @@
 {
-    "enabled": [],
-    "disabled": ["taoism","qq","live2d"]
+    "enabled": ["webui"],
+    "disabled": []
 }

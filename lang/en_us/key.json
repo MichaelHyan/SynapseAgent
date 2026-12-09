@@ -21,6 +21,7 @@
     "cnmd.bot.reasoningon": "[U] bot reasoning on",
     "cnmd.bot.reasoningoff": "[U] bot reasoning off",
     "cnmd.bot.setprompt": "[U] bot prompt set",
+    "cnmd.bot.overwritedeny": "[U] prompt overwrite disabled (allow_overwrite is false in config.json)",
     "cnmd.bot.reset": "[U] bot reset",
     "cnmd.bot.reload": "[U] model reload",
     "cnmd.bot.responsefail": "[U] bot response failed",

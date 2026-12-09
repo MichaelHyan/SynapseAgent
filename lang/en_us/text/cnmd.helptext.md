@@ -18,7 +18,7 @@ Available commands:
 #bot reasoning <state>     - Toggle returning reasoning content (1/0)
 #bot reset                 - Clear conversation history
 #bot reload                - Reload model parameters
-#bot prompt <persona name> - Switch persona (test interface)
+#bot prompt <persona name> - Switch persona preset (full overwrite needs allow_overwrite)
 
 4. Memory capabilities
 #mem save                  - Summarize memory

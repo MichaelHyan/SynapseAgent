@@ -47,7 +47,8 @@ pip install -r requirements.txt
     "base_path": "你的工作目录路径",
     "lang": "zh_cn",
     "break": true,
-    "cmd_check": false
+    "cmd_check": false,
+    "allow_overwrite": false
 }
 ```
 
@@ -60,6 +61,7 @@ pip install -r requirements.txt
 | `lang` | 提示语言，支持 `zh_cn`、`en_us` 等 |
 | `break` | 重复执行相同命令时是否中断任务 |
 | `cmd_check` | 系统命令是否需要用户确认 |
+| `allow_overwrite` | 是否允许提示词全文覆写（`PROMPTOVERWRITE`），默认 `false` |
 
 ### 启动
 

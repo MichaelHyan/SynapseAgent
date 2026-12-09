@@ -297,6 +297,58 @@ _current_ts = None
 _ts_registry = {}
 _TS_MAX = 256
 
+# ===== 设备身份 =====
+#   插件启动时随机生成一个 ID，随请求头发来，进程内保持不变。
+#   来源优先级：Header X-Device-Id / X-Client-Id > body.device_id > ip:<客户端IP>
+#   设备只决定「谁能取走哪条输出」，不参与队列调度。
+_DEV_MAX = 256
+_DEVICES = {}
+_dev_lock = threading.RLock()
+_device_local = threading.local()
+
+
+def _cur_device():
+    """当前请求所属设备标识（线程局部，仅 HTTP 处理线程内有值）。"""
+    return getattr(_device_local, 'device', None)
+
+
+def _set_device(device):
+    _device_local.device = device
+
+
+def _clear_device():
+    _device_local.device = None
+
+
+def _touch_device(device, ts=None):
+    """登记一次发信，返回该设备是否为本次会话首次出现。"""
+    now = time.time()
+    with _dev_lock:
+        entry = _DEVICES.get(device)
+        first = entry is None
+        if first:
+            entry = {'first_seen': now, 'last_seen': now, 'count': 0, 'last_ts': None}
+            _DEVICES[device] = entry
+            if len(_DEVICES) > _DEV_MAX:
+                stale = sorted(_DEVICES, key=lambda k: _DEVICES[k]['last_seen'])
+                for key in stale[:len(_DEVICES) - _DEV_MAX]:
+                    if key != device:
+                        _DEVICES.pop(key, None)
+        entry['last_seen'] = now
+        entry['count'] += 1
+        if ts is not None:
+            entry['last_ts'] = ts
+        return first
+
+
+def _device_busy(device):
+    """该设备是否仍有未封口的世代（1=还在跑，0=已待机）。"""
+    with _ts_lock:
+        for entry in _ts_registry.values():
+            if entry.get('device') == device and not entry['done']:
+                return 1
+    return 0
+
 def _busy():
     """是否还有未完成的工作（用于向网络端汇报 status）。"""
     return (cnm.status != 0
@@ -327,13 +379,19 @@ def _new_ts():
         seq = _ts_seq
     return "%d.%d" % (int(time.time() * 1000), seq)
 
-def _register_ts(content, source):
-    """登记一次对话，返回其 ts。超上限时优先淘汰已完成的旧世代。"""
+def _register_ts(content, source, device=None):
+    """登记一次对话，返回其 ts。超上限时优先淘汰已完成的旧世代。
+
+    device 缺省时：网络来源取当前请求的设备，CLI 来源记为 'cli'。
+    """
+    if device is None:
+        device = 'cli' if source != 'net' else (_cur_device() or 'ip:unknown')
     ts = _new_ts()
     with _ts_lock:
         _ts_registry[ts] = {
             'content': content,
             'source': source,
+            'device': device,
             'started': False,
             'done': False,
             'created': time.time(),
@@ -360,23 +418,36 @@ def _mark_done(ts):
             entry['done'] = True
 
 def _purge_stale_buffer(new_ts):
-    """丢弃属于更早且已封口世代的残留输出，避免阻塞新世代。
+    """丢弃已无人认领的残留输出，避免永久阻塞缓冲区。
 
-    串行执行保证缓冲区按世代先后排列，因此只需从队首连续清理。
-    未封口的世代不动（可能仍有客户端在取）。
+    只丢两种：
+      ① ts 已不在 registry（进程重启 / 被淘汰）—— 谁也取不到；
+      ② 已封口（done）且与本世代属于**同一设备** —— 该设备自己开了新一轮，
+         它遗留的旧片段已不可能再被它自己认领。
+    其它设备的残留一律保留：多设备并行时，别人尚未取完的尾段不能因为
+    本设备开了新任务就被清掉（那会丢内容，且它的 status 永远回不到 0）。
     """
+    device = None
+    with _ts_lock:
+        entry = _ts_registry.get(new_ts)
+        if entry is not None:
+            device = entry.get('device')
+
     dropped = 0
     with _net_lock:
-        while _net_buffer:
-            head_ts = _net_buffer[0][0]
-            if head_ts == new_ts:
-                break
+        for idx in range(len(_net_buffer) - 1, -1, -1):
+            item_ts = _net_buffer[idx][0]
+            if item_ts == new_ts:
+                continue
             with _ts_lock:
-                entry = _ts_registry.get(head_ts)
-            if entry is not None and not entry['done']:
-                break
-            _net_buffer.popleft()
-            dropped += 1
+                entry = _ts_registry.get(item_ts)
+            if entry is None:
+                del _net_buffer[idx]
+                dropped += 1
+                continue
+            if entry['done'] and device is not None and entry.get('device') == device:
+                del _net_buffer[idx]
+                dropped += 1
     if dropped:
         print(f'{Color.YELLOW}[TS]{Color.RESET} 清理了 {dropped} 条陈旧残留输出')
 
@@ -490,6 +561,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def _reply(self, payload, status=200):
+        if isinstance(payload, dict):
+            payload.setdefault("device", _cur_device())
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -497,18 +570,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _resolve_device(self, data):
+        """客户端身份：Header 优先，其次 body / params 的 device_id，最后回落 IP。"""
+        for key in ("X-Device-Id", "X-Client-Id"):
+            val = (self.headers.get(key) or "").strip()
+            if val:
+                return val
+        if isinstance(data, dict):
+            val = data.get("device_id")
+            if not val and isinstance(data.get("params"), dict):
+                val = data["params"].get("device_id")
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        ip = self.client_address[0] if self.client_address else "unknown"
+        return "ip:" + str(ip)
+
     def do_POST(self):
         if urlparse(self.path).path.rstrip("/") not in ("", PATH):
             self._reply({"ok": False, "error": {"type": "NotFound",
                                                 "message": "unknown path: %s" % self.path}}, 404)
             return
+        _clear_device()
         try:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length).decode("utf-8") if length else "{}"
-            self._reply({"ok": True, "result": dispatch(json.loads(raw))})
+            data = json.loads(raw)
+            _set_device(self._resolve_device(data))
+            self._reply({"ok": True, "result": dispatch(data)})
         except Exception as exc:
             self._reply({"ok": False, "error": {"type": type(exc).__name__,
                                                 "message": str(exc)}}, 400)
+        finally:
+            _clear_device()
 
     def log_message(self, fmt, *args):
         pass
@@ -530,49 +623,154 @@ def ask(content: str):
             "response": "paused",
             "ts": None
         }
+    # 设备身份：本次会话内固定，用于取回复时的归属校验
+    device = _cur_device() or 'ip:unknown'
     # 登记本次对话，拿到唯一时间戳（source='net' 才会镜像到 _net_buffer）
-    ts = _register_ts(content, 'net')
+    ts = _register_ts(content, 'net', device)
+    # 记录该设备的活动（含最近一次 ts）；first_time 表示本会话首次发信
+    first = _touch_device(device, ts)
     # 投递到统一队列，由唯一 worker 串行执行
     _pending.put((content, 'net', ts))
     return {
         "status": 1,
         "response": "",
-        "ts": ts
+        "ts": ts,
+        "device": device,
+        "first_time": first
     }
 
 @method()
 def answer(type='rp'):
+    """旧式取回复接口，现在按设备隔离。
+
+    type=rp：只取本设备最早的一条；没有则回 state=idle + empty=true
+             （即「无等待消息」，调用方据此不必再轮询等待）。
+    type=rl：只收集本设备的全部条目，其它设备的输出原样留在缓冲里。
+
+    status 以本设备视角判定：本设备仍有未封口世代或未取走的片段 → 1。
+    """
+    dev = _cur_device() or 'ip:unknown'
+
     if type == 'rp':
-        with _net_lock:
-            item = _net_buffer.popleft() if _net_buffer else None
+        item = _device_take_first(dev)
         if item is not None:
             ts, resp = item
             return {
-                "status": 1 if (len(_net_buffer) > 0 or _busy()) else 0,
+                "status": 1 if _device_state(dev) else 0,
                 "response": resp,
-                "ts": ts
+                "ts": ts,
+                "device": dev,
+                "state": "running",
+                "empty": False,
             }
-        else:
-            return {
-                "status": 1 if _busy() else 0,
-                "response": "",
-                "ts": None
-            }
-    elif type == 'rl':
-        with _net_lock:
-            items = list(_net_buffer)
-            _net_buffer.clear()
         return {
-            "status": 1 if _busy() else 0,
+            "status": _device_state(dev),
+            "response": "",
+            "ts": None,
+            "device": dev,
+            "state": "idle",
+            "empty": True,
+        }
+
+    if type == 'rl':
+        items = _device_take_all(dev)
+        return {
+            "status": _device_state(dev),
             "response": '\n'.join(str(x[1]) for x in items),
-            "ts": [x[0] for x in items]
+            "ts": [x[0] for x in items],
+            "device": dev,
+            "state": "running" if items else "idle",
+            "empty": not items,
         }
-    else:
-        return {
-            "status": 0,
-            "response": "Unknown type",
-            "ts": None
-        }
+
+    return {
+        "status": 0,
+        "response": "Unknown type",
+        "ts": None,
+        "device": dev,
+        "state": "error",
+        "empty": True,
+    }
+
+
+def _buffer_take(ts):
+    """取走该 ts 在输出缓冲中的首条内容；没有则返回空串。
+
+    不再假设命中项一定在队首：多设备并行后，别的设备尚未取走的条目
+    会排在前面，只看队首会让后来者永远取不到自己的内容。
+    """
+    with _net_lock:
+        for idx, item in enumerate(_net_buffer):
+            if item[0] == ts:
+                chunk = item[1]
+                del _net_buffer[idx]
+                return chunk
+    return ""
+
+
+def _buffer_has(ts):
+    """缓冲中是否还留有该 ts 的片段。"""
+    with _net_lock:
+        for item in _net_buffer:
+            if item[0] == ts:
+                return True
+    return False
+
+
+def _device_state(device):
+    """该设备是否仍在作答（1）或已空闲（0）。
+
+    判据：还有未封口的世代，或缓冲里仍压着它尚未取走的片段。
+    """
+    if device is None:
+        return 0
+    if _device_busy(device):
+        return 1
+    with _ts_lock:
+        own = {k for k, v in _ts_registry.items() if v.get('device') == device}
+    if not own:
+        return 0
+    with _net_lock:
+        for item in _net_buffer:
+            if item[0] in own:
+                return 1
+    return 0
+
+
+def _device_own_ts(device):
+    """该设备登记过的全部 ts 集合。"""
+    with _ts_lock:
+        return {k for k, v in _ts_registry.items() if v.get('device') == device}
+
+
+def _device_take_first(device):
+    """取走属于该设备的最早一条输出；没有则返回 None。"""
+    own = _device_own_ts(device)
+    if not own:
+        return None
+    with _net_lock:
+        for idx, item in enumerate(_net_buffer):
+            if item[0] in own:
+                hit = _net_buffer[idx]
+                del _net_buffer[idx]
+                return hit
+    return None
+
+
+def _device_take_all(device):
+    """取走该设备当前所有输出，其它设备的条目原样保留。"""
+    own = _device_own_ts(device)
+    if not own:
+        return []
+    taken = []
+    with _net_lock:
+        for idx in range(len(_net_buffer) - 1, -1, -1):
+            if _net_buffer[idx][0] in own:
+                taken.append(_net_buffer[idx])
+                del _net_buffer[idx]
+    taken.reverse()
+    return taken
+
 
 @method()
 def answer_by_ts(ts: str):
@@ -583,6 +781,11 @@ def answer_by_ts(ts: str):
       running —— 正在生成
       done    —— 本轮已跑完（状态机回到待机）
       expired —— registry 中已无该 ts（被淘汰或进程重启）
+      foreign —— 不属于当前设备，拒绝取走（不消费内容）
+
+    归属：只有发起该轮对话的设备能取走它的输出。
+    status：以该 ts **自身**的状态机为准 —— done 且缓冲中已无该 ts 的残留片段
+            时返回 0，即「同 ts 最后一条取出后固定回到待机」。
 
     current 是「时间戳切换」兜底信号：current != ts 说明已被新生代取代。
     backend 是后端实时工况，仅供诊断。
@@ -596,14 +799,26 @@ def answer_by_ts(ts: str):
             "ts": ts,
             "current": _current_ts,
             "state": "expired",
+            "empty": True,
             "backend": _backend_snapshot(),
         }
 
-    chunk = ""
-    with _net_lock:
-        # 串行执行 => 命中的条目必定在队首，O(1) 比较即可
-        if _net_buffer and _net_buffer[0][0] == ts:
-            chunk = _net_buffer.popleft()[1]
+    # 归属校验：别人的世代一律拒取，且不暴露归属方
+    owner = entry.get('device')
+    dev = _cur_device()
+    if owner is not None and dev is not None and owner != dev:
+        return {
+            "status": 0,
+            "response": "",
+            "ts": ts,
+            "current": _current_ts,
+            "state": "foreign",
+            "empty": True,
+            "backend": _backend_snapshot(),
+        }
+
+    chunk = _buffer_take(ts)
+    remain = _buffer_has(ts)
 
     if entry['done']:
         state = "done"
@@ -613,13 +828,15 @@ def answer_by_ts(ts: str):
         state = "queued"
 
     return {
-        "status": 0 if entry['done'] else 1,
+        "status": 0 if (entry['done'] and not remain) else 1,
         "response": chunk,
         "ts": ts,
         "current": _current_ts,
         "state": state,
+        "empty": not chunk,
         "backend": _backend_snapshot(),
     }
+
 
 @method()
 def query_ts(ts: str):
@@ -633,10 +850,27 @@ def query_ts(ts: str):
         "found": True,
         "content": entry['content'],
         "source": entry['source'],
+        "device": entry.get('device'),
         "started": entry['started'],
         "done": entry['done'],
         "created": entry['created'],
     }
+
+
+@method()
+def devices():
+    """列出本次运行中所有发过消息的设备及统计（只读，不影响队列）。"""
+    with _dev_lock:
+        items = [{
+            'device': key,
+            'first_seen': val['first_seen'],
+            'last_seen': val['last_seen'],
+            'count': val['count'],
+            'last_ts': val.get('last_ts'),
+            'busy': _device_busy(key),
+        } for key, val in _DEVICES.items()]
+    items.sort(key=lambda x: x['last_seen'], reverse=True)
+    return {"count": len(items), "devices": items}
 
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
     """关闭 SO_REUSEADDR，确保端口被占用时 bind 会真正失败。"""

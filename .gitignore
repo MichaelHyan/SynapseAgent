@@ -2,7 +2,11 @@ search_string.py
 test.py
 /logs
 /bak
-/addon
+/addon/dsh-pet
+/addon/live2d
+/addon/qq
+/addon/taoism
+/addon/wechat
 /database
 /config/config_mcp.json
 /config/config.json

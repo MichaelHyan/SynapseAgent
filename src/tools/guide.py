@@ -119,6 +119,7 @@ def main():
     config['break'] = tbreak
     config['cmd_check'] = cmd_check
     config['enable_log'] = enable_log
+    config['allow_overwrite'] = False
 
     if lang == 'zh_cn':
         print(f'请检查配置信息是否正确。如有问题请结束程序并重新配置。如没有问题请按回车键继续。')

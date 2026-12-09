@@ -18,7 +18,7 @@ description: cnmd helptext
 #bot reasoning <状态>     - 开关返回思考内容 (1/0)
 #bot reset                - 清空对话记录
 #bot reload               - 重载模型参数
-#bot prompt <人设名>      - 切换人设（测试接口）
+#bot prompt <人设名>      - 切换人设预设（全文覆写需开启 allow_overwrite）
 
 4. 记忆能力
 #mem save                 - 总结记忆
