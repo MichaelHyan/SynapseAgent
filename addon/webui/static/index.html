@@ -1,10 +1,10 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SynapseAgent</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=m6">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.4/socket.io.min.js"></script>
 </head>
@@ -228,7 +228,7 @@
 
     <div class="toast-container" id="toast-container"></div>
 
-    <script src="/static/js/app.js"></script>
+    <script src="/static/js/app.js?v=m6"></script>
     <script>
     // Logo interactions - standalone, bypasses app.js
     (function(){
@@ -268,6 +268,5 @@
         var observer=new MutationObserver(function(){setTimeout(bindLogoInteractions,50)});
         observer.observe(document.body,{childList:true,subtree:true});
     })();
-    </script>
-</body>
+    </script></body>
 </html>

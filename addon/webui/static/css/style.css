@@ -1,4 +1,4 @@
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+﻿*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
     --bg-0:#181818;--bg-1:#1e1e1e;--bg-2:#252526;--bg-3:#2d2d2d;--bg-4:#333;
     --bg-hover:#2a2d2e;--bg-active:#37373d;
@@ -247,8 +247,40 @@ kbd{display:inline-block;padding:2px 6px;font-size:11px;font-family:var(--font-m
 .copy-path-btn:hover{background:var(--bg-4);color:var(--text-0)}
 
 @media(max-width:1000px){.left-column{width:200px}.right-column{width:260px}}
-@media(max-width:768px){.main-layout{flex-direction:column}.left-column,.right-column{width:100%;height:auto;max-height:200px}.center-column{flex:1}}
+
 
 .control-textarea{width:100%;box-sizing:border-box;background:var(--bg-0);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px;font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-0);resize:vertical;min-height:90px;outline:none;transition:border-color var(--speed)}
 .control-textarea:focus{border-color:var(--accent)}
 .control-hint{margin-top:6px;font-size:10px;color:var(--text-3);line-height:1.5}
+/* === mobile layout (clean v3) === */
+@media(max-width:768px){
+  html{height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}body{height:auto;overflow:visible}
+  .top-bar{position:sticky;top:0;z-index:900;background:var(--bg-2);box-shadow:0 1px 0 var(--border)}
+  .main-layout{display:flex;flex-direction:column;height:auto;min-height:0}
+  .resize-handle{display:none}
+  .panel{width:100%;min-width:0;border-right:0;border-bottom:1px solid var(--border)}
+  .left-column,.center-column,.right-column{width:100%;min-width:0;flex:0 0 auto}
+
+  /* 左栏两块：给足最低高度，内部各自滚 */
+  .left-inner{height:auto;flex-direction:column}
+  .left-inner>.panel-section{flex:0 0 auto;min-height:180px;max-height:46vh;overflow:hidden;display:flex;flex-direction:column}
+  .left-inner>.panel-section>.panel-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+
+  /* 聊天区：较高最低高度，会话内部滚 */
+  .center-column{display:block;flex:0 0 auto;height:70vh;height:70svh;min-height:70vh;min-height:70svh;max-height:70vh;max-height:70svh;overflow:hidden}
+  .chat-panel{display:flex;flex-direction:column;flex:0 0 auto;height:100%;min-height:0;max-height:100%;overflow:hidden}
+  .chat-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:12px 10px}
+  .chat-input-area{flex-shrink:0;padding:8px 10px}
+  .chat-input-hints{display:none}
+
+  /* 右栏两块：最低高度 + 内部滚 */
+  .right-column{display:flex;flex-direction:column}
+  .right-column>.controls-panel{flex:0 0 auto;min-height:160px;max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+  .right-column>.file-panel{flex:0 0 auto;min-height:240px;max-height:56vh;display:flex;flex-direction:column}
+  .right-column>.file-panel>.panel-body{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+
+  .msg-bubble{max-width:85%}
+  .modal,.modal-sm,.modal-wide{width:94vw;min-width:0;resize:none}
+  .modal-body{padding:12px}
+  #floating-logo .welcome-icon{width:40px;height:40px}
+}
