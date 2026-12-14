@@ -1,4 +1,4 @@
-from src.tools import autogui, fileedit, lang, mcp_call, memory, runcmd, screenshot, skills, timer
+from src.tools import fileedit, lang, mcp_call, memory, runcmd, skills, timer
 from src.tools import webgrab
 from src.tools import tag_parser
 import json,time,copy,threading
@@ -235,51 +235,36 @@ def video_read(path:str):
             'cli':f'{lang.lang['bot.agentlog.viread']}{path}'}
 
 @method()
-def screen(args=None):
-    sys = screenshot.capture_all_base64(prefix='agent_image')
-    return {'sys':sys,
-            'cli':f'{lang.lang['bot.agentlog.screenshot']}'}
+def screen(args: str = None):
+    """截取虚拟屏（或区域）返回图片给模型。
+    用法: screen                 全屏
+          screen x1,y1,x2,y2     区域（半开区间）
+    走 computer.capture 统一后端（已设 DPI 感知），坐标与 obs 完全一致。
+    """
+    from src.tools.computer import capture as _cap
+    import base64
+    import io as _io
 
-@method()
-def screen_cord(args=None):
-    if args == None:
-        cord = screenshot.get_screen_cord()
-    else:
-        cord = screenshot.get_screen_cord(eval(args))
-    return {
-        "sys": f'{cord['cord']}<{'agent_image'}>{cord['image']}</{'agent_image'}>',
-        'cli': f'{lang.lang['bot.agentlog.screenshot']}'
-    }
-
-@method()
-def click(args:str):
-    args = args.split()
-    args_temp = []
-    for i in range(0,4):
+    if args and "," in args:
         try:
-            args_temp.append(args[i])
-        except:
-            if i == 2:
-                args_temp.append('left')
-            if i == 3:
-                args_temp.append('1')
-    autogui.click(args_temp[0],args_temp[1],args_temp[2],args_temp[3])
-    time.sleep(1)
-    cord = screenshot.get_screen_cord()
+            l, t, r, b = [int(v) for v in args.replace(" ", "").split(",")]
+            c = _cap.grab_region(l, t, r, b)
+        except Exception as e:
+            return {
+                "sys": f"screen 区域参数错误: {e}",
+                "cli": f"{lang.lang['cnmd.bot.toolfail']}{e}",
+            }
+    else:
+        c = _cap.grab()
+
+    buf = _io.BytesIO()
+    c.image.convert("RGB").save(buf, format="JPEG", quality=80)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return {
-        "sys": f'{cord['cord']}<{'agent_image'}>{cord['image']}</{'agent_image'}>',
-        'cli': f'{lang.lang['bot.agentlog.click']}{args_temp}'
+        "sys": f"<agent_image>{b64}</agent_image>",
+        "cli": f"{lang.lang['bot.agentlog.screenshot']}",
     }
 
-@method()
-def typewrite(args:str):
-    autogui.typewrite(args)
-    time.sleep(1)
-    cord = screenshot.get_screen_cord()
-    return {
-        "sys": f'{cord['cord']}<{'agent_image'}>{cord['image']}</{'agent_image'}>',
-        'cli': f'{lang.lang['bot.agentlog.typewrite']}{args}'
-    }
 
 @method()
 def skill(args=None):
@@ -419,3 +404,154 @@ def subagent_status(args:str=None):
     sys = f'{lang.lang['bot.tool.subagent.status']}\n' + '\n'.join(lines)
     return {'sys':sys,
             'cli':lang.lang['bot.tool.subagent.statuslog']}
+
+# ============================================================
+# 桌面操作能力层（computer 模块）指令 —— 追加接入
+# ============================================================
+
+def _fmt_obs(obs, max_elems=50):
+    """把 Observation 渲染成模型可读的紧凑文本。"""
+    lines = []
+    lines.append(
+        f"[obs] {obs.observation_id} | backend={obs.backend} | "
+        f"count={len(obs.elements)} | truncated={obs.truncated}"
+    )
+    if getattr(obs, "note", ""):
+        lines.append(f"note: {obs.note}")
+    shown = 0
+    for e in obs.elements:
+        if shown >= max_elems:
+            lines.append(f"... 其余 {len(obs.elements) - shown} 个元素已省略")
+            break
+        val = ""
+        if e.value is not None:
+            v = e.value if len(e.value) <= 20 else e.value[:20] + "..."
+            val = f" value={v!r}"
+        pat = ",".join(e.patterns) if e.patterns else "-"
+        name = (e.name or "").replace("\n", " ")[:40]
+        lines.append(
+            f"{e.ref} | {e.role} | {name} | pat={pat}{val} | "
+            f"[{e.bbox[0]},{e.bbox[1]},{e.bbox[2]},{e.bbox[3]}]"
+        )
+        shown += 1
+    return "\n".join(lines)
+
+
+@method()
+def obs(args: str = None):
+    """取一次桌面观测。用法: obs [window|desktop|cv|auto] [max_elements]"""
+    from src.tools.computer import controller as _C
+    mode = "auto"
+    max_elements = 200
+    if args:
+        toks = args.split()
+        if len(toks) >= 1:
+            mode = toks[0]
+        if len(toks) >= 2:
+            try:
+                max_elements = int(toks[1])
+            except Exception:
+                pass
+    ob = _C.observe(mode=mode, max_elements=max_elements)
+    return {
+        "sys": _fmt_obs(ob, max_elems=50),
+        "cli": f"{lang.lang['bot.agentlog.obs']}{ob.observation_id} ({ob.backend}, {len(ob.elements)})",
+    }
+
+
+def _parse_act(args: str):
+    """解析 act 参数：<obs_id> <action> [ref=N] [point=x,y] [text=...] [button=...] [clicks=N]"""
+    parts = args.strip().split(maxsplit=2)
+    if len(parts) < 2:
+        raise ValueError("act 需要 <observation_id> <action>")
+    obs_id, action = parts[0], parts[1]
+    rest = parts[2] if len(parts) >= 3 else ""
+    text_val = None
+    if "text=" in rest:
+        head, text_val = rest.split("text=", 1)
+        rest = head
+    kv = {}
+    for tok in rest.split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            kv[k] = v
+    return obs_id, action, kv, text_val
+
+
+@method()
+def act(args: str):
+    """执行一次动作（凭证绑定）。
+    用法:
+      act <obs_id> invoke ref=N
+      act <obs_id> click ref=N
+      act <obs_id> click point=x,y
+      act <obs_id> double_click ref=N
+      act <obs_id> right_click ref=N
+      act <obs_id> set_value ref=N text=...
+    可选: button=left|right|middle  clicks=N
+    """
+    from src.tools.computer import controller as _C
+    from src.tools.computer import observation as _O
+    try:
+        obs_id, action, kv, text_val = _parse_act(args)
+    except Exception as e:
+        return {"sys": f"[act] 参数错误: {e}", "cli": f"{lang.lang['cnmd.bot.toolfail']}{e}"}
+
+    ref = int(kv["ref"]) if "ref" in kv else None
+    point = None
+    if "point" in kv:
+        try:
+            px, py = kv["point"].split(",")
+            point = (int(px), int(py))
+        except Exception:
+            return {"sys": f"[act] point 格式错误: {kv['point']}", "cli": f"{lang.lang['cnmd.bot.toolfail']}point={kv['point']}"}
+    button = kv.get("button", "left")
+    clicks = int(kv["clicks"]) if "clicks" in kv else 1
+
+    r = _C.act(
+        obs_id, action=action, ref=ref, point=point,
+        text=text_val, button=button, clicks=clicks,
+    )
+
+    lines = [f"[act] ok={r.ok} code={r.code}"]
+    if r.message:
+        lines.append(f"message: {r.message}")
+    lines.append("trace: " + " -> ".join(r.trace))
+    if r.observed_effect:
+        ef = r.observed_effect
+        lines.append(f"effect: changed={ef.get('changed')} | {ef.get('delta')}")
+    latest = _O.latest()
+    if latest is not None:
+        lines.append(_fmt_obs(latest, max_elems=40))
+    return {
+        "sys": "\n".join(lines),
+        "cli": f"{lang.lang['bot.agentlog.act']}{action} ref={ref} point={point} -> {r.code}",
+    }
+
+
+@method()
+def text_input(args: str):
+    """往元素里输入文本。用法: text_input <obs_id> <ref> <文本...>"""
+    from src.tools.computer import controller as _C
+    from src.tools.computer import observation as _O
+    parts = args.strip().split(maxsplit=2)
+    if len(parts) < 3:
+        return {"sys": "用法: text_input <obs_id> <ref> <文本>", "cli": f"{lang.lang['cnmd.bot.toolfail']}text_input 参数不足"}
+    obs_id, ref_s, text = parts
+    try:
+        ref = int(ref_s)
+    except Exception:
+        return {"sys": f"[text_input] ref 不是整数: {ref_s}", "cli": f"{lang.lang['cnmd.bot.toolfail']}ref={ref_s}"}
+
+    r = _C.text_input(obs_id, ref, text)
+    lines = [f"[text_input] ok={r.ok} code={r.code}"]
+    if r.message:
+        lines.append(f"message: {r.message}")
+    lines.append("trace: " + " -> ".join(r.trace))
+    latest = _O.latest()
+    if latest is not None:
+        lines.append(_fmt_obs(latest, max_elems=40))
+    return {
+        "sys": "\n".join(lines),
+        "cli": f"{lang.lang['bot.agentlog.textinput']}ref={ref} ({len(text)}) -> {r.code}",
+    }

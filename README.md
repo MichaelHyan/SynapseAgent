@@ -548,19 +548,20 @@ subprocess.Popen(
 
 ---
 
-## **测试中内容**键鼠操作
+## 桌面操作（键鼠）
 
-**该功能极不稳定，强烈不推荐，仅可测试用**
+**UIA 元素树优先**的桌面操作能力，取代原先的纯视觉方案。
 
-通知Agent读取键鼠操作技能。
+- 先 `obs` 取元素树（`ref` 编号 + 可用 Pattern），再 `act` / `text_input` 执行
+- 动作必须带 `observation_id`，观测过期即被拒（`STALE_OBSERVATION`）
+- 动作阶梯：L0 语义 Pattern - L1 bbox 后台点击 - L2 CV 轮廓 - L3 坐标 - L4 前台重试
+- 动作后自动重新观测并 diff，回执附最新元素表，一步拿到新状态
+- 鼠标键盘统一 SendInput；文本优先 ValuePattern，其次 SendInput Unicode（免疫输入法）
+- 无 UIA 树的应用（游戏 / Canvas / UWP）用 `obs cv` 或截图定位坐标
 
-注意：
+完整用法见技能 `skills/键鼠操作.md`。
 
-由于大模型自身定位能理极差，突触助理使用纯视觉方案，捕获屏幕，自动标记操作区，根据操作区控制坐标。
-
-算法使用文字区识别来定位可操作区域，因此精度有限。
-
-**完整操作需多次屏幕识别，注意token消耗**
+> 旧指令 `screen` / `screen_cord` / `click x y` / `typewrite` 已移除。
 
 ---
 

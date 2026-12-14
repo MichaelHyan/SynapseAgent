@@ -90,5 +90,8 @@
     "bot.tool.webipblocked": "target IP hit blacklist",
     "bot.tool.webredirect": "redirect target blocked",
     "bot.tool.pingdisabled": "[A] ping disabled",
-    "bot.tool.pingerror": "[A] exception error"
+    "bot.tool.pingerror": "[A] exception error",
+    "bot.agentlog.obs": "[D] observe desktop: ",
+    "bot.agentlog.act": "[D] desktop action: ",
+    "bot.agentlog.textinput": "[D] type text: "
 }

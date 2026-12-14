@@ -90,5 +90,8 @@
     "bot.tool.webipblocked": "目标 IP 命中黑名单",
     "bot.tool.webredirect": "重定向目标被拦截",
     "bot.tool.pingdisabled": "[A] ping 已禁用",
-    "bot.tool.pingerror": "[A] 遇到错误"
+    "bot.tool.pingerror": "[A] 遇到错误",
+    "bot.agentlog.obs": "[D] 获取桌面观测: ",
+    "bot.agentlog.act": "[D] 执行桌面动作: ",
+    "bot.agentlog.textinput": "[D] 输入文本: "
 }
