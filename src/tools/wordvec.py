@@ -2,6 +2,7 @@ import json
 
 VECTOR_PATH = "database/vector.txt"
 VECTOR_BINARY = False
+DEFAULT_THRESHOLD = 0.5
 
 _np_module = None
 
@@ -113,7 +114,8 @@ def get_word_vector(wv, word):
     return None
 
 
-def match(target_word, candidate_words, matchs=1):
+def match(target_word, candidate_words, matchs=1, threshold=None):
+    """返回 [(候选词, 相似度)]，按相似度降序；threshold 以下过滤掉。"""
     np = _np()
     global wv
     if wv == '':
@@ -135,7 +137,7 @@ def match(target_word, candidate_words, matchs=1):
     target_vector = np.asarray(target_vector, dtype=np.float32)
     target_norm_val = float(np.linalg.norm(target_vector))
     if target_norm_val == 0:
-        return valid_words[:matchs]
+        return []
     target_norm = target_vector / target_norm_val
 
     cand_matrix = np.stack(cand_vectors).astype(np.float32)
@@ -145,24 +147,38 @@ def match(target_word, candidate_words, matchs=1):
     mask = denom > 0
     scores[mask] = (cand_matrix[mask] @ target_norm) / cand_norms[mask]
 
-    results = sorted(zip(valid_words, scores), key=lambda x: x[1], reverse=True)
-    best_words = results[:matchs]
-    result = []
-    for i in best_words:
-        result.append(i[0])
-    return result
+    results = sorted(zip(valid_words, [float(s) for s in scores]),
+                     key=lambda x: x[1], reverse=True)
+    if threshold is not None:
+        results = [r for r in results if r[1] >= threshold]
+    return results[:matchs]
 
 
-def target(target):
-    with open('database/mem.json', 'r', encoding='utf-8') as f:
-        dat = json.load(f)
-        candidate_words = []
-        for k, v in dat.items():
-            candidate_words.append(k)
+def _threshold():
+    try:
+        with open('./config/config.json', encoding='utf-8') as f:
+            return float(json.load(f).get('memory_threshold', DEFAULT_THRESHOLD))
+    except Exception:
+        return DEFAULT_THRESHOLD
+
+
+def target(target, threshold=None, matchs=1):
+    if threshold is None:
+        threshold = _threshold()
+    try:
+        with open('database/mem.json', 'r', encoding='utf-8') as f:
+            dat = json.load(f)
+    except Exception:
+        return []
+    if not isinstance(dat, dict):
+        return []
+    candidate_words = list(dat.keys())
+    if not candidate_words:
+        return []
     result = []
     for word in target:
-        compare = match(word, candidate_words)
-        for c in compare:
+        compare = match(word, candidate_words, matchs=matchs, threshold=threshold)
+        for c, _score in compare:
             if c not in result:
                 result.append(c)
     return result

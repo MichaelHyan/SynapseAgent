@@ -55,6 +55,9 @@ REQUEST_TIMEOUT = 15
 DEVICE_ID = 'web-' + uuid.uuid4().hex[:12]
 HEADERS = {'Content-Type': 'application/json; charset=utf-8',
            'X-Device-Id': DEVICE_ID}
+_TOKEN = (os.environ.get('SYNAPSE_TOKEN') or '').strip()
+if _TOKEN:
+    HEADERS['X-Synapse-Token'] = _TOKEN
 
 #: 用拼接构造标签，避免源码里出现字面量工具标签
 _TAG_OPEN = '<' + 'tool_call>'

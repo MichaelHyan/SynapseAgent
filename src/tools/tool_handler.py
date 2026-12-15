@@ -261,7 +261,7 @@ def screen(args: str = None):
     c.image.convert("RGB").save(buf, format="JPEG", quality=80)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     return {
-        "sys": f"<agent_image>{b64}</agent_image>",
+        "sys": f"<{'agent_image'}>{b64}</{'agent_image'}>",
         "cli": f"{lang.lang['bot.agentlog.screenshot']}",
     }
 
@@ -460,7 +460,6 @@ def obs(args: str = None):
 
 
 def _parse_act(args: str):
-    """解析 act 参数：<obs_id> <action> [ref=N] [point=x,y] [text=...] [button=...] [clicks=N]"""
     parts = args.strip().split(maxsplit=2)
     if len(parts) < 2:
         raise ValueError("act 需要 <observation_id> <action>")

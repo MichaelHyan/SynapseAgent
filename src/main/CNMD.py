@@ -245,29 +245,44 @@ class CNMD():
                 post = []
                 for i in self.msg:
                     post.append(self.messages[i])
-                memory.save(post)
-                self.msg_stack.append(lang.lang['cnmd.mem.save'])
+                _err = memory.save(post)
+                if _err:
+                    self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+                else:
+                    self.msg_stack.append(lang.lang['cnmd.mem.save'])
             elif cmd[1] == 'compress':
                 post = []
                 for i in self.msg:
                     post.append(self.messages[i])
-                content = memory.compress(post)
-                self._reset(compress=content)
-                self.msg_stack.append(lang.lang['cnmd.mem.compress'])
+                content, _err = memory.compress(post)
+                if _err:
+                    self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+                else:
+                    self._reset(compress=content)
+                    self.msg_stack.append(lang.lang['cnmd.mem.compress'])
             elif cmd[1] == 'analyse':
-                memory.analyse()
-                self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
+                _err = memory.analyse()
+                if _err:
+                    self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+                else:
+                    self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
             else:
                 self._correction(ori_cmd)
         elif cmd[0] == '#memory':
             post = []
             for i in self.msg:
                 post.append(self.messages[i])
-            memory.save(post)
-            self.msg_stack.append(lang.lang['cnmd.mem.save'])
+            _err = memory.save(post)
+            if _err:
+                self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+            else:
+                self.msg_stack.append(lang.lang['cnmd.mem.save'])
         elif cmd[0] == '#dream':
-            memory.analyse()
-            self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
+            _err = memory.analyse()
+            if _err:
+                self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+            else:
+                self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
         elif cmd[0] == '#skipable':
             tool.SKIP_CALL = cmd[1].split()
             self.msg_stack.append(f'{lang.lang['cnmd.base.skipable']}{cmd[1]}')

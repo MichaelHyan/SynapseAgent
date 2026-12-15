@@ -4,7 +4,7 @@ test.py
 /bak
 /addon/dsh-pet
 /addon/live2d
-/addon/qq
+/addon/QQ
 /addon/taoism
 /addon/wechat
 /database
@@ -13,3 +13,9 @@ test.py
 /config/config1.json
 clear_pycache.py
 addon/config.json
+.env
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo

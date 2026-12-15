@@ -7,7 +7,7 @@ if __name__ == "__main__":
 
 import src.tools.guide as guide
 import src.main.CNMD as CNMD
-import threading, time, copy, os, sys, argparse, queue, json, socket, subprocess
+import threading, time, copy, os, sys, argparse, queue, json, socket, subprocess, secrets
 import ctypes
 import unicodedata
 from collections import deque
@@ -27,6 +27,31 @@ cnm = CNMD.CNMD(args.name)
 HOST = "127.0.0.1"
 PORT = 56700
 PATH = "/cnmd"
+
+
+def _read_dotenv(path='./.env'):
+    """极简 .env 解析（KEY=VALUE）。"""
+    out = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                k, v = line.split('=', 1)
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                    v = v[1:-1]
+                out[k] = v
+    except Exception:
+        pass
+    return out
+
+
+# 插件访问凭证（可选）：.env 的 PLUGIN_TOKEN，留空即不校验，行为与原来完全一致。
+# 启动插件时以 SYNAPSE_TOKEN 注入它们的环境变量。
+PLUGIN_TOKEN = (_read_dotenv().get('PLUGIN_TOKEN')
+                or os.environ.get('PLUGIN_TOKEN') or '').strip()
 
 # 插件目录
 ADDON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'addon')
@@ -585,7 +610,31 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_address[0] if self.client_address else "unknown"
         return "ip:" + str(ip)
 
+    def _auth_reject(self, reason, status=401):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+        except Exception:
+            pass
+        ip = self.client_address[0] if self.client_address else "unknown"
+        print(f'{Color.YELLOW}[NET]{Color.RESET} auth failed from {ip}: {reason}')
+        self._reply({"ok": False, "error": {"type": "Unauthorized",
+                                            "message": reason}}, status)
+
     def do_POST(self):
+        if PLUGIN_TOKEN:
+            if (self.headers.get("Origin") or "").strip():
+                self._auth_reject("origin not allowed", 403)
+                return
+            _ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if _ctype != "application/json":
+                self._auth_reject("content-type must be application/json", 415)
+                return
+            _token = (self.headers.get("X-Synapse-Token") or "").strip()
+            if not _token or not secrets.compare_digest(_token, PLUGIN_TOKEN):
+                self._auth_reject("missing or invalid token", 401)
+                return
         if urlparse(self.path).path.rstrip("/") not in ("", PATH):
             self._reply({"ok": False, "error": {"type": "NotFound",
                                                 "message": "unknown path: %s" % self.path}}, 404)
@@ -886,12 +935,16 @@ def _port_in_use():
         return False
 
 def _start_server():
-    """尝试在单端口启动 HTTP 服务；端口被占用则静默跳过，纯 CLI 运行。"""
+    """尝试在单端口启动 HTTP 服务；端口被占用则显式告警，纯 CLI 运行。"""
     if _port_in_use():
+        print(f'{Color.YELLOW}[NET]{Color.RESET} 端口 {PORT} 已被占用，网络服务未启动（纯 CLI 运行）')
+        print(_sep())
         return None
     try:
         server = _ExclusiveHTTPServer((HOST, PORT), Handler)
-    except OSError:
+    except OSError as exc:
+        print(f'{Color.YELLOW}[NET]{Color.RESET} 端口 {PORT} 启动失败: {exc}（纯 CLI 运行）')
+        print(_sep())
         return None
     t = threading.Thread(target=server.serve_forever, name="http-server", daemon=True)
     t.start()
@@ -920,6 +973,10 @@ def _start_addons():
             continue
         try:
             kwargs = {'cwd': os.path.dirname(main_py)}
+            if PLUGIN_TOKEN:
+                _env = os.environ.copy()
+                _env['SYNAPSE_TOKEN'] = PLUGIN_TOKEN
+                kwargs['env'] = _env
             if IS_WIN:
                 kwargs['creationflags'] = 0x00000010  # CREATE_NEW_CONSOLE：单开窗口
             else:

@@ -35,26 +35,37 @@ pip install -r requirements.txt
 
 ### 首次启动
 
-直接运行 `start.bat`，CLI 会启动配置引导程序，按提示填入信息后自动生成 `config.json` 并启动。
+直接运行 `start.bat`，CLI 会启动配置引导程序，按提示填入信息后自动生成 `.env` 与 `config.json` 并启动。
 
-### 手动配置 `config.json`
+### 手动配置
+
+`.env`（项目根目录，API 密钥放这里）：
+
+```
+API_KEY=sk-your-api-key
+PLUGIN_TOKEN=            # 可选，留空=不校验
+```
+
+`config.json`：
 
 ```json
 {
-    "API_KEY": "sk-your-api-key",
     "BASE_URL": "https://api.deepseek.com/v1",
     "MODEL": "deepseek-v4-pro",
     "base_path": "你的工作目录路径",
     "lang": "zh_cn",
     "break": true,
     "cmd_check": false,
-    "allow_overwrite": false
+    "allow_overwrite": false,
+    "memory_threshold": 0.5,
+    "max_retry": 2
 }
 ```
 
 | 配置项 | 说明 |
 |--------|------|
-| `API_KEY` | API 密钥（支持任何 OpenAI 兼容接口） |
+| `API_KEY` | API 密钥（支持任何 OpenAI 兼容接口），**存放在 `.env`** |
+| `PLUGIN_TOKEN` | 插件访问凭证（**存放在 `.env`**），留空=不校验 |
 | `BASE_URL` | API 基础 URL |
 | `MODEL` | 模型名称 |
 | `base_path` | Agent 操作文件的根目录 |
@@ -62,6 +73,8 @@ pip install -r requirements.txt
 | `break` | 重复执行相同命令时是否中断任务 |
 | `cmd_check` | 系统命令是否需要用户确认 |
 | `allow_overwrite` | 是否允许提示词全文覆写（`PROMPTOVERWRITE`），默认 `false` |
+| `memory_threshold` | 记忆检索相似度阈值，默认 `0.5` |
+| `max_retry` | 模型调用重试次数，默认 `2` |
 
 ### 启动
 

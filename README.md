@@ -72,38 +72,52 @@ pip install -r requirements.txt
 
 ### 2. 配置
 
-主要配置文件位于`./config`目录下，包含：
+主要配置文件位于项目根目录与 `./config` 目录下，包含：
+- `.env` 保存密钥（`API_KEY`，可选 `PLUGIN_TOKEN`），已加入 `.gitignore`
 - config.json 默认为空，初次启动CLI会自动进入引导程序辅助创建
 - config_model.json 默认为空，可加入openai接口参数
 - config_mcp.json 保存mcp配置信息
 
-首次运行时将启动配置引导程序。根据引导填入信息，结束后将在本地保存`config.json`并启动程序。
+首次运行时将启动配置引导程序。根据引导填入信息，结束后会写入 `.env`（API_KEY）与 `config.json` 并启动程序。
 
-你可以随时修改`config.json`。
+你可以随时修改 `config.json` 与 `.env`。
+
+`.env`：
+
+```
+API_KEY=sk-your-api-key
+PLUGIN_TOKEN=            # 可选，留空=不校验
+```
+
+`config.json`：
 
 ```json
 {
-    "API_KEY": "sk-your-api-key",
     "BASE_URL": "https://api.deepseek.com/v1",
     "MODEL": "deepseek-v4-pro",
     "base_path": "你的工作目录路径",
     "lang": "zh_cn",
     "break": true,
     "cmd_check": false,
-    "allow_overwrite": true
+    "allow_overwrite": true,
+    "memory_threshold": 0.5,
+    "max_retry": 2
 }
 ```
 
 | 配置项 | 说明 |
 |--------|------|
-| `API_KEY` | 你的 API 密钥（支持任何 OpenAI 兼容接口） |
+| `API_KEY` | 你的 API 密钥（支持任何 OpenAI 兼容接口），**存放在 `.env`**，按 `.env` → 环境变量 → `config.json` 顺序回落 |
+| `PLUGIN_TOKEN` | 插件访问凭证（**存放在 `.env`**），留空即不校验；填写后插件请求需带 `X-Synapse-Token` |
 | `BASE_URL` | API 基础 URL |
 | `MODEL` | 模型名称 |
 | `base_path` | Agent 操作文件的根目录，Agent 将视该目录为你的项目目录 |
 | `lang` | 工具提示语言，支持 `zh_cn`、`en_us` 等 |
 | `break` | 重复执行相同命令时是否中断任务（`true` 中断/`false` 拒绝但继续） |
 | `cmd_check` | 系统命令是否需要用户确认（`true` 需要/`false` 不需要） |
-| `allow_overwrite` | 是否允许通过 `#bot prompt PROMPTOVERWRITE<全文>` 全文覆写系统提示词（`true` 允许/`false` 禁止 |
+| `allow_overwrite` | 是否允许通过 `#bot prompt PROMPTOVERWRITE<全文>` 全文覆写系统提示词（`true` 允许/`false` 禁止） |
+| `memory_threshold` | 记忆检索的相似度阈值（默认 `0.5`），低于该值不返回 |
+| `max_retry` | 模型调用失败时的重试次数（默认 `2`） |
 
 > 如需调整模型参数（如 `temperature`），可修改 `config_model.json`（仅对支持该参数的模型生效）。
 
@@ -112,16 +126,16 @@ pip install -r requirements.txt
 直接启动 `start.bat`，其内部执行：
 
 ```bash
-python src\main\CNMD.py %*
+python SynapseAgent.py %*
 ```
 
 也可手动运行：
 
 ```bash
-python src\main\CNMD.py [预设名称]
+python SynapseAgent.py [预设名称]
 ```
 
-> 启动入口为 `src/main/CNMD.py`：直接运行时它会自动切换到项目根目录并以主程序方式拉起 `SynapseAgent.py`；作为模块被 `import` 时该入口逻辑不生效。
+> 启动入口为根目录的 `SynapseAgent.py`；`src/main/CNMD.py` 是模块，没有直接运行入口，请勿直接执行。
 
 你可以一次输入多行文字，输入结束后ctrl+回车将信息发送给Agent。
 
@@ -192,7 +206,7 @@ python src\main\CNMD.py [预设名称]
 2. 启动时指定预设：
 
 ```bash
-python src\main\CNMD.py 我的预设
+python SynapseAgent.py 我的预设
 ```
 
 也可以在对话中使用 `#bot prompt 我的预设` 动态切换。
@@ -247,7 +261,8 @@ python src\main\CNMD.py 我的预设
 不同于普通的 `Memory.md`，记忆数据库具备独立的向量式存储，支持智能检索与关联。
 
 - **存储**：`database/mem.json` 存放记忆键值。
-- **检索**：Agent 在需要时可自动使用 `$mem` 关键词搜索记忆。
+- **检索**：Agent 在需要时可自动使用 `$mem` 关键词搜索记忆；相似度低于 `memory_threshold`（默认 `0.5`）的结果不返回。
+- **安全**：写入前会自动备份到 `database/mem.json.bk`；模型返回空或解析失败时不覆盖原表。
 - **手动管理**：
   - `#mem save`  将当前对话关键信息写入记忆库
   - `#mem analyse`  整理压缩记忆库
@@ -292,7 +307,7 @@ python src\main\CNMD.py 我的预设
 自本版本起，HTTP 服务**已整合进主程序**：启动 SynapseAgent 时自动开启，**无需再单独运行 `server.py`**。
 
 - 地址：`http://127.0.0.1:56700/cnmd`，**单端口**
-- **端口占用策略**：若 56700 已被占用，则不启用网络服务，主程序静默以纯 CLI 运行
+- **端口占用策略**：若 56700 已被占用，则不启用网络服务，主程序会打印 `[NET]` 告警并以纯 CLI 运行
 - **并发模型**：CLI 输入与网络 `ask` 共用同一任务队列，由唯一 worker 串行处理
 - **输出分发**：
   - 模型输出在 CLI 正常显示，同时**镜像**进**网络独立缓冲**，供网络端 `answer` 获取
@@ -337,6 +352,20 @@ python src\main\CNMD.py 我的预设
 - `answer_by_ts`：以**该 ts 自身**为准 —— `state == "done"` 且该 ts 已无残留片段时返回 `0`，
   即「同 ts 最后一条取出后固定回到待机」；`foreign` / `expired` 一律返回 `0`
 - `answer`（`rp` / `rl`）：以**本设备**视角为准 —— 本设备仍有未封口世代或未取走片段时返回 `1`
+
+### 插件访问凭证（可选）
+
+默认不校验（`.env` 的 `PLUGIN_TOKEN` 留空）。填上值并重启主程序后启用：
+
+- 主程序启动插件时把该值以环境变量 `SYNAPSE_TOKEN` 注入插件进程
+- 插件在请求头带上 `X-Synapse-Token: <token>`
+- `do_POST` 校验顺序：请求带 `Origin` 头 → 403；`Content-Type` 非 `application/json` → 415；token 缺失或 `compare_digest` 不过 → 401
+- 校验失败打印 `[NET] auth failed from <ip>: <原因>`
+- **不限制来源设备与 IP**，也**不做 `Host` 校验**（远程控制时 Host 本就是真实地址）
+
+轮换方式：改 `.env` 重启即可，不自动生成、不轮换。
+
+升级顺序：先让插件带上 header（token 仍留空时不校验）→ 再在 `.env` 填值重启。
 
 ### 接口
 
@@ -526,6 +555,7 @@ SynapseAgent 支持通过标准化插件机制挂载独立程序（如 Live2D �
 subprocess.Popen(
     [sys.executable, main_py],
     cwd=插件目录,
+    env=env,                  # 配了 PLUGIN_TOKEN 时传入 SYNAPSE_TOKEN
     creationflags=0x00000010  # CREATE_NEW_CONSOLE，单开窗口
 )
 ```
@@ -543,6 +573,9 @@ subprocess.Popen(
    该开关**默认 `false`**：默认状态下全文覆写会被拒绝，动作不会生效，
    `ask` 的回复中会出现「提示词全文覆写已禁用」的说明。
    改用预设名（`#bot prompt <预设名>`）**不受**此开关限制。
+6. 若 `.env` 配置了 `PLUGIN_TOKEN`，请求头需带 `X-Synapse-Token`。
+   主程序启动插件时会把它以环境变量 `SYNAPSE_TOKEN` 注入，插件读环境变量即可；
+   未配置时不用带，行为与原来一致。
 
 > 详细的插件开发说明（含最小骨架、通讯协议）见 [README_for_addon.md](README_for_addon.md)。
 

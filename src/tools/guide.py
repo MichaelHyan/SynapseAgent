@@ -142,6 +142,21 @@ def main():
         print(f'{Color.CYAN}●{Color.RESET}check operation instructions: {Color.RED}{'YES' if config['break'] else 'NO'}{Color.RESET}')
         print(f'{Color.CYAN}●{Color.RESET}enable debug mode: {Color.RED}{'YES' if config['break'] else 'NO'}{Color.RESET}')
     input()
+    _old_env = {}
+    try:
+        with open('./.env', encoding='utf-8') as f:
+            for _line in f:
+                _line = _line.strip()
+                if _line and not _line.startswith('#') and '=' in _line:
+                    _k, _v = _line.split('=', 1)
+                    _old_env[_k.strip()] = _v.strip()
+    except Exception:
+        pass
+    _old_env['API_KEY'] = API_KEY
+    with open('./.env', 'w', encoding='utf-8') as f:
+        for _k, _v in _old_env.items():
+            f.write(f'{_k}={_v}\n')
+    config.pop('API_KEY', None)
     with open(f'./config/config.json','w',encoding='utf-8') as f:
         json.dump(config,f,indent=4,ensure_ascii=False)
 
