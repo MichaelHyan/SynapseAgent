@@ -208,6 +208,22 @@ def mem(args:str):
             'cli':lang.lang['cnmd.mem.search']}
 
 @method()
+def recall(args:str=None):
+    """检索长期记忆（logs 归档的会话）。返回命中的文件路径、小节、相似度、摘要。"""
+    if not args or not args.strip():
+        return {'sys': lang.lang['bot.tool.recall.empty'],
+                'cli': lang.lang['bot.tool.recall.log']}
+    hits = memory.recall(args.strip())
+    if not hits:
+        return {'sys': lang.lang['bot.tool.recall.none'],
+                'cli': lang.lang['bot.tool.recall.log']}
+    lines = [lang.lang['bot.tool.recall.header']]
+    for file, section, score, head in hits:
+        lines.append(f'- {score:.3f} | {file} | {section} | {head}')
+    return {'sys': '\n'.join(lines),
+            'cli': lang.lang['bot.tool.recall.log']}
+
+@method()
 def image_read(path:str):
     if 'http' in path:
         sys = f'<{'agent_imageurl'}>{path}</{'agent_imageurl'}>'

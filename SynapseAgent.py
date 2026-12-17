@@ -14,6 +14,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 from src.tools import lang
+from src.tools import memory
 from src.tools.color_utils import Color
 
 # ================================================================ 基础参数
@@ -24,8 +25,12 @@ args = parser.parse_args()
 cnm = CNMD.CNMD(args.name)
 
 # 网络参数（单端口）
-HOST = "127.0.0.1"
-PORT = 56700
+try:
+    HOST = str(cnm.config.get('HOST', '127.0.0.1'))
+    PORT = int(cnm.config.get('PORT', 56700))
+except Exception:
+    HOST = '127.0.0.1'
+    PORT = 56700
 PATH = "/cnmd"
 
 
@@ -1007,6 +1012,17 @@ def input_thread():
         # 因此这里不再需要关闭任何会话开关。
         if normalized == '#exit':
             print(_sep())
+            try:
+                if cnm.config.get('auto_memory', False):
+                    _post = []
+                    for _i in cnm.msg:
+                        _post.append(cnm.messages[_i])
+                    if _post:
+                        memory.save(_post)
+                        memory.analyse()
+                    memory.touch_summary()
+            except Exception as _exc:
+                print(f'{Color.YELLOW}[MEM]{Color.RESET} 退出整理失败: {_exc}')
             os._exit(0)
         elif normalized in ('#pause', '#p'):
             print(f'{Color.RED}{lang.lang["cnmd.base.pause"]}{Color.RESET}')

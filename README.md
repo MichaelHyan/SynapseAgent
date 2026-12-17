@@ -116,7 +116,11 @@ PLUGIN_TOKEN=            # 可选，留空=不校验
 | `break` | 重复执行相同命令时是否中断任务（`true` 中断/`false` 拒绝但继续） |
 | `cmd_check` | 系统命令是否需要用户确认（`true` 需要/`false` 不需要） |
 | `allow_overwrite` | 是否允许通过 `#bot prompt PROMPTOVERWRITE<全文>` 全文覆写系统提示词（`true` 允许/`false` 禁止） |
-| `memory_threshold` | 记忆检索的相似度阈值（默认 `0.5`），低于该值不返回 |
+| `memory_threshold` | 词向量后端的相似度阈值（默认 `0.5`），`memory_backend=wordvec` 时生效 |
+| `memory_threshold_bge` | 句向量后端的相似度阈值（默认 `0.45`），`memory_backend=embedding` 时生效 |
+| `memory_backend` | 短期记忆检索后端：`embedding`（bge 句向量，默认）／`wordvec`（旧词向量兜底） |
+| `memory_top_k` | 记忆检索返回条数上限（默认 `3`） |
+| `auto_memory` | 是否开启自动整理短期记忆（默认 `false`；开启后距上次整理满 24 小时自动 `save + analyse`） |
 | `max_retry` | 模型调用失败时的重试次数（默认 `2`） |
 
 > 如需调整模型参数（如 `temperature`），可修改 `config_model.json`（仅对支持该参数的模型生效）。
@@ -157,6 +161,7 @@ python SynapseAgent.py [预设名称]
 | `#node backwardms` | 回退一次事件（回退到本次工具调用前） |
 | `#mem save` | 提取当前对话关键信息并存入记忆数据库 |
 | `#mem analyse` | 对记忆数据库进行整理、去重和压缩 |
+| `#mem long [ts]` | 把指定会话归档为长期记忆（`logs/{ts}.json` → `database/memories/{ts}.md` + 分块向量）；缺省取最新会话 |
 | `#mem compress` | 直接压缩上文，谨慎使用 |
 | `#bot reset` | 清空对话记录 |
 | `#bot reload` | 重新加载模型参数（API 热更新） |
@@ -256,22 +261,41 @@ python SynapseAgent.py 我的预设
 - 由于突触助理使用的基本工具来自自身工具链而不是本地MCP服务器，所以默认情况下不会主动调用MCP服务，可在系统提示词中自行调整优先级。
 - 暂不支持SSE类型MCP
 
-## 🎭 记忆数据库
+## 🎭 记忆数据库（短期 + 长期）
 
-不同于普通的 `Memory.md`，记忆数据库具备独立的向量式存储，支持智能检索与关联。
+同步改为**双层记忆**：短期是不费力气的 key=>value，长期是 logs 归档出来的实体文件。
+
+### 短期记忆（key=>value，"快速记忆"）
 
 - **存储**：`database/mem.json` 存放记忆键值。
-- **检索**：Agent 在需要时可自动使用 `$mem` 关键词搜索记忆；相似度低于 `memory_threshold`（默认 `0.5`）的结果不返回。
-- **安全**：写入前会自动备份到 `database/mem.json.bk`；模型返回空或解析失败时不覆盖原表。
-- **手动管理**：
-  - `#mem save`  将当前对话关键信息写入记忆库
-  - `#mem analyse`  整理压缩记忆库
+- **检索**：Agent 用 `mem` 工具按关键词召回；相似度低于阈值的条目不返回。
+- **双后端**：
+  - `embedding`（默认）：bge-small-zh-v1.5 句向量，整句语义检索，中文问句能匹配上；
+  - `wordvec`：旧 TX-WORD2VEC 词向量，作 bge 缺失/加载失败时的兜底。
+  - bge 模型放在 `models/bge-small-zh-v1.5/`，按需加载；模型或 `onnxruntime` 缺失自动回落 `wordvec`。
+- **阈值**：`memory_threshold`（wordvec，默认 `0.5`）与 `memory_threshold_bge`（bge，默认 `0.45`）各自独立。
+- **安全**：写入前自动备份到 `database/mem.json.bk`；模型返回空或解析失败时不覆盖原表。
+- **手动**：`#mem save`、`#mem analyse`。
+- **自动整理**（默认关，`auto_memory: true` 开启）：在 `CNMD()` 入口检查，距上次整理满 24 小时（`database/memory_state.json`）则 `save + analyse`；
+  重置上下文（`#bot reset`/`#bot prompt`）、写记忆（`#mem save`/`#dream`）、退出（`#exit`）都会刷新计时。
 
-记忆搜索系统使用本地向量数据库，使用语义向量搜索。
+### 长期记忆（logs 归档 + RAG）
 
-当前数据来源：[TX-WORD2VEC-SMALL](https://github.com/cliuxinxin/TX-WORD2VEC-SMALL)，使用45000-small.txt。
+- **来源**：`logs/{ts}.json`（含 `__msg__` 最终视图）与 `{ts}_tool.json`。需要 `enable_log: true`。
+- **归档**：**纯手动** `#mem long [ts]` → `database/memories/{ts}.md`（按事件分块）+ `{ts}.vec.json`（每事件一个向量）。
+- **召回**：Agent 用 `recall [查询文本]` → 返回命中的**文件路径、事件小节、相似度、摘要**；Agent 自己用 `read` 去读原文。
+- **阈值**：复用 `memory_threshold_bge`；纯 bge 依赖，缺模型/缺 `onnxruntime` 时不命中。
 
-**使用时，如果需要准确的语义查询，请先将其替换为更完善的语义向量文件！**
+### 句向量后端
+
+- 模型：`BAAI/bge-small-zh-v1.5`（ONNX 版，`models/bge-small-zh-v1.5/`）
+- 依赖：`onnxruntime` + `tokenizers`（按需加载，缺失自动回退 `wordvec`）
+- 获取方式：从 HuggingFace 或镜像下载，放到 `models/bge-small-zh-v1.5/`；缺模型时仍可运行。
+
+### 旧词向量后端
+
+数据来源：[TX-WORD2VEC-SMALL](https://github.com/cliuxinxin/TX-WORD2VEC-SMALL)，`45000-small.txt`（`database/vector.txt`）。
+`memory_backend=wordvec` 时仍用这一套；能跑就跑，缺模型也无所谓。
 
 ---
 
@@ -279,8 +303,11 @@ python SynapseAgent.py 我的预设
 
 每次会话自动保存日志于 `./logs/` 目录：
 - `{时间戳}.json` — 完整对话记录
-- `{时间戳}_node.json` — 节点状态快照
+- `{时间戳}_node.json` — 节点状态快照，另含 `__msg__`（当前对话视图，即最终生效的消息下标序列）
 - `{时间戳}_tool.json` — 工具调用记录
+
+`__msg__` 用于还原「最终会话」：`#node loadf` 优先用它恢复视图，长期记忆归档也按它拼出会话
+（而不是全量 `messages`——后者包含 `#node backward` 丢弃的分支）。老存档没有该字段时退回全量下标。
 
 ---
 

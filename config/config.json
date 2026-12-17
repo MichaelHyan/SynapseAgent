@@ -1,0 +1,18 @@
+{
+    "BASE_URL":  "https://api.deepseek.com/v1",
+    "MODEL":  "deepseek-flash",
+    "base_path":  "D:/git/SynapseAgent/",
+    "lang":  "zh_cn",
+    "break":  true,
+    "cmd_check":  false,
+    "enable_log":  true,
+    "allow_overwrite":  true,
+    "memory_threshold":  0.5,
+    "memory_threshold_bge":  0.45,
+    "memory_backend":  "embedding",
+    "memory_top_k":  3,
+    "auto_memory":  false,
+    "max_retry":  2,
+    "HOST":  "127.0.0.1",
+    "PORT":  56700
+}

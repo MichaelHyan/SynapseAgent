@@ -9,7 +9,6 @@ test.py
 /addon/wechat
 /database
 /config/config_mcp.json
-/config/config.json
 /config/config1.json
 clear_pycache.py
 addon/config.json
@@ -19,3 +18,6 @@ addon/config.json
 __pycache__/
 *.pyc
 *.pyo
+
+# 本地句向量模型（按需重新下载）
+/models

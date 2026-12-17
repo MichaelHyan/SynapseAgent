@@ -19,6 +19,11 @@ pillow>=10.0.0         # 屏幕截图抓取 (tools/screenshot.py: PIL.Image / Im
 mss>=9.0.0             # 跨平台截图 (Linux/X11 下选取虚拟屏幕，screenshot.py 优先使用)
 pycryptodome>=3.19.0   # AES 加解密 (tools/downloader.py, tools/sender.py: Crypto.Cipher.AES)
 
+# ---------- 句向量（memory_backend=embedding 时需要） ----------
+# 说明: 按需加载，缺失时自动回退 wordvec 后端。
+onnxruntime>=1.16.0    # 句向量推理 (tools/embedding.py，首次检索时加载)
+tokenizers>=0.15.0     # bge 分词器 (tools/embedding.py，首次检索时加载)
+
 # ---------- 可选依赖 (optional) ----------
 # 当前仓库内未找到对应入口文件，保留声明以防入口补齐后缺失依赖。
 # prompt_toolkit>=3.0.0  # 终端界面 (TUI)

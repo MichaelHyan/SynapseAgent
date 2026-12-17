@@ -28,6 +28,7 @@ USR_COMMAND = [
     '#mem save',
     '#mem analyse',
     '#mem compress',
+    '#mem long',
     '#execute',
     '#memory',
     '#dream',
@@ -145,8 +146,10 @@ class CNMD():
                     try:
                         with open(f'./logs/{temp}.json','w',encoding='utf-8') as f:
                             json.dump(self.messages,f,indent=4,ensure_ascii=False)
+                        _node_view = dict(self.nodelist)
+                        _node_view['__msg__'] = self.msg
                         with open(f'./logs/{temp}_node.json','w',encoding='utf-8') as f:
-                            json.dump(self.nodelist,f,indent=4,ensure_ascii=False)
+                            json.dump(_node_view,f,indent=4,ensure_ascii=False)
                         with open(f'./logs/{temp}_tool.json','w',encoding='utf-8') as f:
                             json.dump(self.toolcall,f,indent=4,ensure_ascii=False)
                         self.msg_stack.append(lang.lang['cnmd.log.savecomplete'])
@@ -164,14 +167,19 @@ class CNMD():
                         with open(f'./logs/{temp}.json','r',encoding='utf-8') as f:
                             self.messages = json.load(f)
                         with open(f'./logs/{temp}_node.json','r',encoding='utf-8') as f:
-                            self.nodelist = json.load(f)
+                            _node_raw = json.load(f)
+                        _saved_msg = _node_raw.pop('__msg__', None)
+                        self.nodelist = _node_raw
                         with open(f'./logs/{temp}_tool.json','r',encoding='utf-8') as f:
                             self.toolcall = json.load(f)
-                        # 恢复对话视图：把当前分支指向整份历史，并对齐索引游标。
-                        # 缺这两步会导致下一轮只拼接旧 msg 列出的条目（历史残缺），
-                        # 且新消息会复用已占用的索引（多轮后错乱）。
-                        self.msg = list(range(len(self.messages)))
-                        self.tic = len(self.messages)
+                        # 优先用存档里的 msg 恢复视图；老存档没有 __msg__ 时才回落全量。
+                        _n = len(self.messages)
+                        if (isinstance(_saved_msg, list) and _saved_msg
+                                and all(isinstance(i, int) and 0 <= i < _n for i in _saved_msg)):
+                            self.msg = list(_saved_msg)
+                        else:
+                            self.msg = list(range(_n))
+                        self.tic = _n
                         self.mstemp = copy.deepcopy(self.msg)
                         self.msg_stack.append(lang.lang['cnmd.log.loadcomplete'])
                         self.msg_stack.append(self._gen_context())
@@ -250,6 +258,7 @@ class CNMD():
                     self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
                 else:
                     self.msg_stack.append(lang.lang['cnmd.mem.save'])
+                    memory.touch_summary()
             elif cmd[1] == 'compress':
                 post = []
                 for i in self.msg:
@@ -266,6 +275,15 @@ class CNMD():
                     self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
                 else:
                     self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
+                    memory.touch_summary()
+            elif cmd[1].split(maxsplit=1)[0] == 'long':
+                _parts = cmd[1].split(maxsplit=1)
+                _ts = _parts[1].strip() if len(_parts) > 1 else None
+                _path, _err = memory.archive(_ts)
+                if _err:
+                    self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
+                else:
+                    self.msg_stack.append(f"{lang.lang['cnmd.mem.long.ok']}{_path}")
             else:
                 self._correction(ori_cmd)
         elif cmd[0] == '#memory':
@@ -277,12 +295,14 @@ class CNMD():
                 self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
             else:
                 self.msg_stack.append(lang.lang['cnmd.mem.save'])
+                memory.touch_summary()
         elif cmd[0] == '#dream':
             _err = memory.analyse()
             if _err:
                 self.msg_stack.append(f"{lang.lang['cnmd.base.error']}{_err}")
             else:
                 self.msg_stack.append(lang.lang['cnmd.mem.analyse'])
+                memory.touch_summary()
         elif cmd[0] == '#skipable':
             tool.SKIP_CALL = cmd[1].split()
             self.msg_stack.append(f'{lang.lang['cnmd.base.skipable']}{cmd[1]}')
@@ -315,6 +335,7 @@ class CNMD():
         ]
         self.msg = self.nodelist['init']
         self.tic = 1
+        memory.touch_summary()
         self.msg_stack.append(lang.lang['cnmd.bot.reset'])
 
     def set_prompt(self,p:str):
@@ -337,6 +358,7 @@ class CNMD():
         ]
         self.msg = self.nodelist['init']
         self.tic = 1
+        memory.touch_summary()
         self.msg_stack.append(lang.lang['cnmd.bot.setprompt'])
 
     def _content_to_text(self, content, multimodal_filter=False):
@@ -405,8 +427,10 @@ class CNMD():
                 tag = f'{self.TIME_STAMP}'
             with open(f'./logs/{tag}.json','w',encoding='utf-8') as f:
                 json.dump(self.messages,f,indent=4,ensure_ascii=False)
+            _node_view = dict(self.nodelist)
+            _node_view['__msg__'] = self.msg
             with open(f'./logs/{tag}_node.json','w',encoding='utf-8') as f:
-                json.dump(self.nodelist,f,indent=4,ensure_ascii=False)
+                json.dump(_node_view,f,indent=4,ensure_ascii=False)
             with open(f'./logs/{tag}_tool.json','w',encoding='utf-8') as f:
                 json.dump(self.toolcall,f,indent=4,ensure_ascii=False)
 
@@ -441,8 +465,29 @@ class CNMD():
             return report_text
         return f'{cmd}\n{report_text}'
 
+    def _auto_memory_check(self):
+        """自动整理短期记忆：仅主代理、开关开启、距上次整理满 24 小时时触发。"""
+        if self.subagent_mode:
+            return
+        try:
+            if not bool(self.config.get('auto_memory', False)):
+                return
+        except Exception:
+            return
+        if not memory.auto_due(86400):
+            return
+        post = []
+        for i in self.msg:
+            post.append(self.messages[i])
+        if post:
+            _err = memory.save(post)
+            if _err is None:
+                memory.analyse()
+        memory.touch_summary()
+
     def CNMD(self,cmd):
         self.status = 1
+        self._auto_memory_check()
         if cmd[0] == '#':
             if '#execute' not in cmd and '#e' not in cmd:
                 self._user_command(cmd)

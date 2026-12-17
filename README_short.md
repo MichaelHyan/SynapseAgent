@@ -73,7 +73,11 @@ PLUGIN_TOKEN=            # 可选，留空=不校验
 | `break` | 重复执行相同命令时是否中断任务 |
 | `cmd_check` | 系统命令是否需要用户确认 |
 | `allow_overwrite` | 是否允许提示词全文覆写（`PROMPTOVERWRITE`），默认 `false` |
-| `memory_threshold` | 记忆检索相似度阈值，默认 `0.5` |
+| `memory_threshold` | 词向量后端相似度阈值，默认 `0.5` |
+| `memory_threshold_bge` | 句向量后端相似度阈值，默认 `0.45` |
+| `memory_backend` | 短期记忆检索后端：`embedding`（默认）／`wordvec` |
+| `memory_top_k` | 记忆检索返回条数上限，默认 `3` |
+| `auto_memory` | 是否自动整理短期记忆（满 24 小时），默认 `false` |
 | `max_retry` | 模型调用重试次数，默认 `2` |
 
 ### 启动
@@ -81,6 +85,13 @@ PLUGIN_TOKEN=            # 可选，留空=不校验
 ```bash
 start.bat
 ```
+
+### 记忆
+
+- 短期：`database/mem.json`（key=>value），用 `mem` 工具召回；检索后端由 `memory_backend` 决定（默认 bge 句向量，缺失自动回落词向量）。
+- 长期：`#mem long [ts]` 手动把一份会话归档到 `database/memories/{ts}.md`（按事件分块 + 分块向量），
+  之后用 `recall` 工具检索（只回文件路径与摘要，由 Agent 自己 `read` 原文）。归档依赖 `enable_log: true`。
+- bge 模型放在 `models/bge-small-zh-v1.5/`（不入库，按需下载）；缺模型时仍可运行。
 
 如使用自定义预设：
 
